@@ -1821,9 +1821,17 @@ pub fn calc_end_edge_geom(
     };
     for (miss, fv) in misses.iter_mut().zip([start_fv, end_fv]) {
         // Not the fork's (RC-MM-F5): a rail end solved on the edge beyond its side edge,
-        // across a smooth end face, misses the side edge it was first solved on
-        if !cliff_overflow && pseudo.fillet_vertex(fv)?.smooth_end_side.is_some() {
+        // across a smooth end face, misses the side edge it was first solved on. In a cliff
+        // overflow too (RC-MM-F5b, a kinked end): the End is built against that first side
+        // edge, as where the rail end stayed before the smooth-end gate moved it, and its
+        // rail is not trimmed there.
+        if pseudo.fillet_vertex(fv)?.smooth_end_side.is_some() {
             *miss = true;
+            if cliff_overflow {
+                pseudo
+                    .fillet_vertex_mut(fv)?
+                    .set_status(FilStatus::NoIntRailEu);
+            }
             continue;
         }
         if *miss || !pseudo.fillet_vertex(fv)?.is_processed() {
@@ -1886,10 +1894,10 @@ pub fn calc_end_edge_geom(
     }
     // The side edge the rail missed (RC-MM-F5: the one it was first solved on, for an end
     // solved across a smooth end face), and the fillet's side face it does not bound.
-    let side_eu = match (record.smooth_end_side, record.point_class_object()) {
-        (Some(eu), _) if !cliff_overflow => eu,
-        (_, Some(EntityRef::Edgeuse(eu))) => eu,
-        _ => return Err(nul()),
+    let ((Some(side_eu), _) | (_, Some(EntityRef::Edgeuse(side_eu)))) =
+        (record.smooth_end_side, record.point_class_object())
+    else {
+        return Err(nul());
     };
     let fil_eu = corner
         .solver_eus

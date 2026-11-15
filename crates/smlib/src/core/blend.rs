@@ -633,9 +633,9 @@ const OVERFLOW_GOES_FIRST: bool = true;
 
 /// `overflow_first`: the rounds of [`blend_call`] when blends of several edges overflow their
 /// faces (`round_edges` stopped in the copy `w` of `body`, `picked` its picked edges, `each` their
-/// sizes). The blends that overflow on their own (each edge's alone, classified in `w`, which
-/// nothing was built in) go first: on a fresh copy of `body`, the picked edges tagged with their
-/// places ([`Picked`]), those are rounded, and each other picked edge is then what is left of it,
+/// sizes). The blends that overflow on their own (each edge's alone, or with its equal smooth
+/// picked chain, classified in `w`, which nothing was built in) go first: on a fresh copy of
+/// `body`, the picked edges tagged with their places ([`Picked`]), those are rounded, and each other picked edge is then what is left of it,
 /// the edges carrying its tag, rounded at its size. A picked edge with nothing left is gone: its
 /// points are flagged in `dropped`. Two rounds mitred at a face's concave corner (`mitred`, the edges
 /// of each such pair two by two, as the stopped call found them in `w`) meet in their mitre, each run
@@ -669,19 +669,42 @@ fn overflow_first(
         Ok(_) => return Ok(Err(Error::NoMatch { point: 0 })),
         Err(m) => return Ok(Err(edge_miss(m))),
     };
+    // Equal rounds on a smooth picked chain are classified together, as they are built
+    // (RC-MM-F4c): alone, one such round can end on its neighbour's tangent seam, where its
+    // ball touches the earlier face at one point and the session fails though the chain
+    // builds. `group[i]` is the least index of edge i's smooth chain.
+    let smooth = if matches!(section, Section::Round(_)) { equal_smooth_pairs(k, &fresh, &again, each)? } else { Vec::new() };
+    let mut group: Vec<usize> = (0..picked.len()).collect();
+    for &(a, b) in &smooth {
+        let (Some(&ga), Some(&gb)) = (group.get(a), group.get(b)) else { continue };
+        let least = ga.min(gb);
+        for g in &mut group {
+            if *g == ga || *g == gb {
+                *g = least;
+            }
+        }
+    }
+    for (i, &to) in again.iter().enumerate() {
+        fresh.add_attribute(EntityRef::Edge(to), Attribute::application(PICKED_ID, Behavior::Copy, Picked(i)))?;
+    }
     let mut goes_first = vec![false; picked.len()];
-    for (i, ((&e, &to), &size)) in picked.iter().zip(&again).zip(each).enumerate() {
+    for head in group.iter().enumerate().filter(|(i, g)| i == *g).map(|(i, _)| i) {
+        let members: Vec<usize> = group.iter().enumerate().filter(|(_, g)| **g == head).map(|(i, _)| i).collect();
+        let edges: Vec<EdgeId> = members.iter().filter_map(|&i| picked.get(i).copied()).collect();
+        let sizes: Vec<f64> = members.iter().filter_map(|&i| each.get(i).copied()).collect();
         let mut stopped = None;
-        let alone = OverflowFirst { classify_only: true, stopped: &mut stopped, mitred: None };
-        match blend_edges_stopping(k, w, &[e], &[size], section, None, &[], None, Some(alone))? {
+        let together = OverflowFirst { classify_only: true, stopped: &mut stopped, mitred: None };
+        match blend_edges_stopping(k, w, &edges, &sizes, section, None, &[], None, Some(together))? {
             Err(Err(why)) if stopped.is_none() => return Ok(Err(why)),
             Err(Ok(_)) => return Ok(Err(Error::Unsupported)),
             Ok(()) => return Ok(Err(Error::Status(1001))),
             Err(Err(_)) => {}
         }
-        fresh.add_attribute(EntityRef::Edge(to), Attribute::application(PICKED_ID, Behavior::Copy, Picked(i)))?;
-        if let Some(flag) = goes_first.get_mut(i) {
-            *flag = stopped.is_some_and(|over| !over.is_empty());
+        let over = stopped.is_some_and(|over| !over.is_empty());
+        for &i in &members {
+            if let Some(flag) = goes_first.get_mut(i) {
+                *flag = over;
+            }
         }
     }
     // A round mitred to one that goes first goes with it, through every mitre.
@@ -690,9 +713,7 @@ fn overflow_first(
     // Equal rounds on a smooth picked chain must stay in one pass. Splitting off an
     // overflowing straight edge otherwise consumes the end of its corner arc before
     // the latter can build the spherical continuation of the round.
-    if matches!(section, Section::Round(_)) {
-        pairs.extend(equal_smooth_pairs(k, &fresh, &again, each)?);
-    }
+    pairs.extend(smooth);
     let mut grew = true;
     while grew {
         grew = false;

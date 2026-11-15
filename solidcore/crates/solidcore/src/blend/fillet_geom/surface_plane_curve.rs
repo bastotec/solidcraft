@@ -289,11 +289,12 @@ pub fn surface_plane_curve(
     {
         let d = surf.drop_point::<NoObject>(k, p, &dom, &DropPointOptions::default())?;
         *uv = d.result_uv;
-        let ok = if d.success {
-            tr.onto_plane_nearest(uv)?
-        } else {
-            false
-        };
+        // Newton may stop a hair short of its 1e-10 * scale residual on a surface that is
+        // evaluated as its net (within a tenth of `tol`, above); an end it leaves within
+        // that same tenth of `tol` of the plane is on it, and the distance checks below
+        // still hold the end to `tol` (RC-MM-F3d: Fillet 3 R0.81 ending on a conic-flank
+        // round left 3.2e-10 against 2.8e-10 and refused a round Onshape builds).
+        let ok = d.success && (tr.onto_plane_nearest(uv)? || tr.eval(*uv)?.3.abs() <= 0.1 * tol);
         let on = surf.evaluate_point(k, *uv)?;
         if !ok || on.distance(p) > tol || (p - origin).dot(normal).abs() > tol {
             // an end is off the surface or the plane
